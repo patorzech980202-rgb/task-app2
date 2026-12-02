@@ -7,6 +7,8 @@ import AreaPickerModal from "../components/modals/AreaPickerModal";
 import ImagePreviewModal from "../components/modals/ImagePreviewModal";
 import MediaGallery from "../components/tasks/MediaGallery";
 
+const christmasTheme = true;
+
 function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -5128,7 +5130,11 @@ const commentImageUrls = commentImages.map(
 
   if (!profile) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-blue-100 via-blue-300 to-white flex items-center justify-center p-6">
+      <div
+  className={`min-h-screen bg-gradient-to-br from-blue-100 via-blue-300 to-white flex items-center justify-center p-6 ${
+    christmasTheme ? "christmas-background" : ""
+  }`}
+>
         <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl border border-stone-200">
           <div className="mb-6 text-center">
             <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-stone-900 text-xl text-white">
@@ -5168,7 +5174,11 @@ const commentImageUrls = commentImages.map(
     );
   }
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-100 via-blue-300 to-white flex items-center justify-center p-6">
+    <div
+  className={`min-h-screen bg-gradient-to-br from-blue-100 via-blue-300 to-white flex items-center justify-center p-6 ${
+    christmasTheme ? "christmas-background" : ""
+  }`}
+>
       <div className="mx-auto w-full max-w-xl">
         {showAreaPicker && profile.department_id === 1 && (
           <AreaPickerModal
