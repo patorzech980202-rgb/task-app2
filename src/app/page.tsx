@@ -1804,6 +1804,9 @@ const directArchivedSent = directTasks.filter(
 
   const isHotelManager = profile?.role === "kierownik_hotelu";
   const isManager = profile?.role === "kierownik";
+  const canCreateDirectTasks =
+  isManager ||
+  (isHotelManager && profile?.department_id === 1);
   const hasRestrictedManagerAccess =
   profile?.role === "pracownik" &&
   [1, 4].includes(profile.department_id);
@@ -1818,13 +1821,17 @@ const directArchivedSent = directTasks.filter(
         ? [2, 3]
         : [];
 
-const availableWorkers = isManager
+const availableWorkers = canCreateDirectTasks
   ? profiles
       .filter(
         (p) =>
           p.id !== profile?.id &&
-          allowedWorkerDepartments.includes(p.department_id) &&
-          ["pracownik", "kierownik_hotelu", "kierownik"].includes(p.role)
+          (isManager
+            ? allowedWorkerDepartments.includes(p.department_id) &&
+              ["pracownik", "kierownik_hotelu", "kierownik"].includes(p.role)
+            : p.hotel_id === profile?.hotel_id &&
+              p.department_id === 1 &&
+              p.role === "pracownik")
       )
       .sort((a, b) =>
         `${a.surname || ""} ${a.name}`.localeCompare(
@@ -1923,10 +1930,19 @@ const archiveAllAppErrors = async () => {
 };
 
 const addDirectTask = async () => {
-  if (isSending || !profile || !isManager) return;
+  if (isSending || !profile || !canCreateDirectTasks) return;
 
   const taskText = newTask.trim();
   const recipientIds = [...new Set(selectedWorkerIds)];
+
+  if (
+  recipientIds.some(
+    (id) => !availableWorkers.some((p) => p.id === id)
+  )
+) {
+  alert("Wybrano pracownika spoza zakresu uprawnień.");
+  return;
+}
 
   if (!taskText) {
     alert("Wpisz treść zadania.");
@@ -5421,14 +5437,14 @@ const commentImageUrls = commentImages.map(
     Manager recepcji
   </option>
 )}
-                {isManager && (
-                <option value="selected_workers">
-                  Wybrani pracownicy
-                </option>
-              )}
+                {canCreateDirectTasks && (
+  <option value="selected_workers">
+    Wybrani pracownicy
+  </option>
+)}
               </select>
 
-{isManager && selectedTargetType === "selected_workers" && (
+{canCreateDirectTasks && selectedTargetType === "selected_workers" && (
   <div className="space-y-2">
 
     <button
