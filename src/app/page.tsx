@@ -4662,6 +4662,19 @@ const renderDirectArchivedTasks = (
 
 <p className="mt-1 text-xs text-stone-500">
   👤 Wysłał: {getProfileName(t.authorId)}
+  {t.createdAt && (
+    <span>
+      {" "}•{" "}
+      {new Date(t.createdAt).toLocaleString("pl-PL", {
+        timeZone: "Europe/Warsaw",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })}
+    </span>
+  )}
 </p>
 
               {t.departmentId === 1 && getTaskAreaNames(t) && (
