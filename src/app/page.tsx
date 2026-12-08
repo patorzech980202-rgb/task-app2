@@ -4665,7 +4665,7 @@ const renderDirectArchivedTasks = (
   {t.createdAt && (
     <span>
       {" "}•{" "}
-      {new Date(t.createdAt).toLocaleString("pl-PL", {
+      {new Date(t.createdAt + "Z").toLocaleString("pl-PL", {
         timeZone: "Europe/Warsaw",
         day: "2-digit",
         month: "2-digit",
@@ -4916,7 +4916,7 @@ const commentImageUrls = commentImages.map(
                     <span>
                       {" "}
                       •{" "}
-                      {new Date(t.completedAt).toLocaleString("pl-PL", {
+                      {new Date(t.completedAt + "Z").toLocaleString("pl-PL", {
                         timeZone: "Europe/Warsaw",
                         day: "2-digit",
                         month: "2-digit",
