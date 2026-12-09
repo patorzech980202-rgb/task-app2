@@ -9,6 +9,32 @@ import MediaGallery from "../components/tasks/MediaGallery";
 
 const christmasTheme = true;
 
+async function fetchAuthenticatedPush(
+  url: string,
+  options: RequestInit
+): Promise<Response> {
+  const {
+    data: { session },
+    error,
+  } = await supabase.auth.getSession();
+
+  if (error || !session?.access_token) {
+    throw new Error("Brak aktywnej sesji użytkownika.");
+  }
+
+  const headers = new Headers(options.headers);
+
+  headers.set(
+    "Authorization",
+    `Bearer ${session.access_token}`
+  );
+
+  return fetch(url, {
+    ...options,
+    headers,
+  });
+}
+
 function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -895,49 +921,59 @@ setSelectedCommentImages([]);
 
   setCommentDraft("");
 
-  let notificationUserIds: string[] = [];
+ const {
+  data: commentPushRecipients,
+  error: commentPushRecipientsError,
+} = await supabase.rpc(
+  "get_comment_push_recipients",
+  {
+    p_task_id: taskId,
+    p_comment_id: data.id,
+  },
+);
 
-  // Jeśli wiadomość napisał odbiorca taska,
-  // powiadamiamy autora zadania.
-  if (profile.id !== task.authorId) {
-    notificationUserIds = [task.authorId];
-  } else {
-    // Jeśli odpowiada autor taska,
-    // powiadamiamy osoby, które wcześniej pisały w tym wątku.
-    notificationUserIds = [
-      ...new Set(
-        taskComments
-          .filter(
-            (comment) =>
-              comment.task_id === taskId &&
-              comment.author_id !== profile.id,
-          )
-          .map((comment) => comment.author_id),
-      ),
-    ];
-  }
+if (commentPushRecipientsError) {
+  await logAppError(
+    "task_comment_push_error",
+    commentPushRecipientsError.message,
+    {
+      taskId,
+      commentId: data.id,
+    },
+  );
+
+  console.error(
+    "Błąd pobierania odbiorców powiadomienia:",
+    commentPushRecipientsError,
+  );
+}
+
+const notificationUserIds: string[] =
+  commentPushRecipientsError
+    ? []
+    : (commentPushRecipients ?? []).map(
+        (recipient: { user_id: string }) =>
+          recipient.user_id,
+      );
 
   await Promise.allSettled(
   notificationUserIds.map(async (userId) => {
     try {
-      const response = await fetch(
-        "https://ueqbjgjmalktqwkbwzkm.functions.supabase.co/send-push",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            userId,
-            title: "💬 Nowa wiadomość w zadaniu",
-            body:
-  message ||
-  (selectedCommentImages.length > 1
-    ? `📷 Przesłano ${selectedCommentImages.length} zdjęcia w zadaniu`
-    : "📷 Przesłano zdjęcie w zadaniu"),
-          }),
-        },
-      );
+      const response = await fetchAuthenticatedPush(
+  "https://ueqbjgjmalktqwkbwzkm.functions.supabase.co/send-push-v2",
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      userId,
+      eventType: "comment",
+      taskId,
+      commentId: data.id,
+    }),
+  },
+);
 
       if (!response.ok) {
         const responseText = await response.text();
@@ -2025,20 +2061,20 @@ const addDirectTask = async () => {
       recipientIds.map(async (userId) => {
         try {
           const send = () =>
-            fetch(
-              "https://ueqbjgjmalktqwkbwzkm.functions.supabase.co/send-push",
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  userId,
-                  title: "Nowe zadanie do potwierdzenia",
-                  body: "Otwórz Task Hotel i zapoznaj się z zadaniem.",
-                }),
-              }
-            );
+  fetchAuthenticatedPush(
+    "https://ueqbjgjmalktqwkbwzkm.functions.supabase.co/send-push-v2",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        userId,
+        eventType: "direct_task",
+        directTaskId,
+      }),
+    }
+  );
 
           let response: Response;
 
@@ -2587,12 +2623,10 @@ await uploadPromise;
 
 const sendPushWithRetry = async (
   userId: string,
-  title: string,
-  body: string,
 ) => {
   const send = () =>
-    fetch(
-      "https://ueqbjgjmalktqwkbwzkm.functions.supabase.co/send-push",
+    fetchAuthenticatedPush(
+      "https://ueqbjgjmalktqwkbwzkm.functions.supabase.co/send-push-v2",
       {
         method: "POST",
         headers: {
@@ -2600,8 +2634,9 @@ const sendPushWithRetry = async (
         },
         body: JSON.stringify({
           userId,
-          title,
-          body,
+          eventType: isBulkRoomTask ? "batch" : "task",
+          taskId: isBulkRoomTask ? null : (createdTask?.id ?? null),
+          batchId: isBulkRoomTask ? batchId : null,
         }),
       },
     );
@@ -2656,18 +2691,8 @@ if (
   return null;
 }
 
-      const pushTitle = isBulkRoomTask
-        ? "Nowe zadania pokojowe"
-        : "Nowe zadanie";
-
-      const pushBody = isBulkRoomTask
-        ? `Do wykonania: ${targetRoomTasks.length} pokoi`
-        : taskText;
-
-      const response = await sendPushWithRetry(
+     const response = await sendPushWithRetry(
   target.id,
-  pushTitle,
-  pushBody,
 );
 
       if (!response.ok) {
