@@ -406,11 +406,6 @@ const taskCommentsByTaskId = useMemo(() => {
   const [previewIndex, setPreviewIndex] = useState(0);
   const touchStartX = useRef<number | null>(null);
 
-  const pendingTaskInsertsRef = useRef<Task[]>([]);
-
-const taskInsertFlushTimerRef =
-  useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const loadedTaskIdsRef = useRef<Set<number>>(new Set());
   const loadedCommentIdsRef = useRef<Set<number>>(new Set());
 
@@ -696,31 +691,46 @@ const refreshTaskCommentsForTasks = async (
 const refreshTaskCommentCounts = async (
   taskIds: number[],
 ) => {
-  if (taskIds.length === 0) {
+  const uniqueTaskIds = [...new Set(taskIds)];
+
+  if (uniqueTaskIds.length === 0) {
     setTaskCommentCounts({});
     return;
   }
 
-  const { data, error } = await supabase.rpc(
-    "get_task_comment_counts",
-    {
-      p_task_ids: taskIds,
-    },
-  );
-
-  if (error) {
-    console.error(
-      "Błąd pobierania liczników wiadomości:",
-      error,
-    );
-    return;
-  }
-
   const counts: Record<number, number> = {};
+  const batchSize = 200;
 
-  for (const row of data || []) {
-    counts[Number(row.task_id)] =
-      Number(row.comment_count);
+  for (
+    let offset = 0;
+    offset < uniqueTaskIds.length;
+    offset += batchSize
+  ) {
+    const batch = uniqueTaskIds.slice(
+      offset,
+      offset + batchSize,
+    );
+
+    const { data, error } = await supabase.rpc(
+      "get_task_comment_counts",
+      {
+        p_task_ids: batch,
+      },
+    );
+
+    if (error) {
+      console.error(
+        "Błąd pobierania liczników wiadomości:",
+        error,
+      );
+
+      return;
+    }
+
+    for (const row of data || []) {
+      counts[Number(row.task_id)] =
+        Number(row.comment_count);
+    }
   }
 
   setTaskCommentCounts(counts);
@@ -1125,48 +1135,98 @@ if (!prof || prof.is_active !== true) {
 
 setProfile(prof);
 
-let tasksQuery = supabase
-  .from("tasks")
-  .select("*");
+const loadInitialTasks = async () => {
+  const allTasks: Task[] = [];
+  const pageSize = 500;
 
-const isLoadedUserAdmin =
-  prof?.role === "admin" ||
-  prof?.role === "administrator";
+  let lastId: number | null = null;
 
-if (!isLoadedUserAdmin) {
-  tasksQuery = tasksQuery.is("history_archived_at", null);
-}
+  const isLoadedUserAdmin =
+    prof.role === "admin" ||
+    prof.role === "administrator";
 
-const isHotelScopedUser =
-  prof?.role === "pracownik" ||
-  prof?.role === "kierownik_hotelu";
+  const isHotelScopedUser =
+    prof.role === "pracownik" ||
+    prof.role === "kierownik_hotelu";
 
-if (isHotelScopedUser && prof?.hotel_id) {
-  if (
-    prof.department_id === 4 &&
-    prof.role === "pracownik"
-  ) {
-    tasksQuery = tasksQuery.in(
-      "hotel_id",
-      [2, 3, 4],
-    );
-  } else {
-    tasksQuery = tasksQuery.eq(
-      "hotel_id",
-      prof.hotel_id,
-    );
+  const isLaundryWorker =
+    prof.role === "pracownik" &&
+    prof.department_id === 4;
+
+  while (true) {
+    let tasksQuery = supabase
+      .from("tasks")
+      .select("*")
+      .order("id", { ascending: true })
+      .limit(pageSize);
+
+    if (!isLoadedUserAdmin) {
+      tasksQuery = tasksQuery.is(
+        "history_archived_at",
+        null,
+      );
+    }
+
+    if (isLaundryWorker) {
+      tasksQuery = tasksQuery.in(
+        "hotel_id",
+        [2, 3, 4],
+      );
+    } else if (isHotelScopedUser) {
+      tasksQuery = tasksQuery.eq(
+        "hotel_id",
+        prof.hotel_id,
+      );
+    }
+
+    if (lastId !== null) {
+      tasksQuery = tasksQuery.gt("id", lastId);
+    }
+
+    const { data, error } = await tasksQuery;
+
+    if (error) {
+      return { data: null, error };
+    }
+
+    const page = (data || []) as Task[];
+
+    if (page.length === 0) break;
+
+    allTasks.push(...page);
+
+    lastId = page[page.length - 1].id;
   }
-}
+
+  return { data: allTasks, error: null };
+};
 
 const [
-  { data: tasksData },
+  { data: tasksData, error: tasksError },
   { data: allProfiles },
   { data: allAreas },
 ] = await Promise.all([
-  tasksQuery,
+  loadInitialTasks(),
   supabase.from("profiles").select("*"),
   supabase.from("areas").select("*"),
 ]);
+
+if (tasksError) {
+  console.error(
+    "Błąd początkowego pobierania zadań:",
+    tasksError,
+  );
+
+  void logAppError(
+    "tasks_initial_load_error",
+    tasksError.message,
+    {
+      code: tasksError.code,
+      details: tasksError.details,
+      hint: tasksError.hint,
+    },
+  );
+}
 
 setTasks(tasksData || []);
 setProfiles(allProfiles || []);
@@ -1177,14 +1237,14 @@ const durationMs = performance.now() - startedAt;
 void logPerformance(
   "app_start_ms",
   durationMs,
-  true,
+  !tasksError,
   {
     taskCount: (tasksData || []).length,
     profileCount: (allProfiles || []).length,
     areaCount: (allAreas || []).length,
-    hotelId: prof?.hotel_id ?? null,
-departmentId: prof?.department_id ?? null,
-role: prof?.role ?? null,
+    hotelId: prof.hotel_id,
+    departmentId: prof.department_id,
+    role: prof.role,
   },
 );
 
@@ -1227,72 +1287,232 @@ void Promise.all(backgroundLoads).catch((error) => {
   }, []);
 
 useEffect(() => {
-  if (!profile) return;
+  if (!profile || loading) return;
+
+  const currentProfile = profile;
 
   let refreshInFlight = false;
+  let refreshQueued = false;
+  let disposed = false;
+
+  const isCurrentUserAdmin =
+    currentProfile.role === "admin" ||
+    currentProfile.role === "administrator";
+
+  const isLaundryWorker =
+    currentProfile.role === "pracownik" &&
+    currentProfile.department_id === 4;
+
+  const isHotelScopedUser =
+    currentProfile.role === "pracownik" ||
+    currentProfile.role === "kierownik_hotelu";
+
+  const matchesLocalScope = (task: Task) => {
+    if (
+      !isCurrentUserAdmin &&
+      task.history_archived_at
+    ) {
+      return false;
+    }
+
+    if (isLaundryWorker) {
+      return (
+        task.hotel_id !== null &&
+        [2, 3, 4].includes(task.hotel_id)
+      );
+    }
+
+    if (isHotelScopedUser) {
+      return task.hotel_id === currentProfile.hotel_id;
+    }
+
+    return true;
+  };
 
   const refreshTasksFromServer = async () => {
-    if (refreshInFlight) return;
+    if (disposed) return;
+
+    if (refreshInFlight) {
+      refreshQueued = true;
+      return;
+    }
 
     refreshInFlight = true;
 
     try {
-      let tasksQuery = supabase
-        .from("tasks")
-        .select("*");
+      const allTasks: Task[] = [];
+      const pageSize = 500;
 
-      const isCurrentUserAdmin =
-        profile.role === "admin" ||
-        profile.role === "administrator";
+      let lastId: number | null = null;
 
-      if (!isCurrentUserAdmin) {
-        tasksQuery = tasksQuery.is(
-          "history_archived_at",
-          null,
-        );
+      while (!disposed) {
+        let tasksQuery = supabase
+          .from("tasks")
+          .select("*")
+          .order("id", { ascending: true })
+          .limit(pageSize);
+
+        if (!isCurrentUserAdmin) {
+          tasksQuery = tasksQuery.is(
+            "history_archived_at",
+            null,
+          );
+        }
+
+        if (isLaundryWorker) {
+          tasksQuery = tasksQuery.in(
+            "hotel_id",
+            [2, 3, 4],
+          );
+        } else if (isHotelScopedUser) {
+          tasksQuery = tasksQuery.eq(
+            "hotel_id",
+            currentProfile.hotel_id,
+          );
+        }
+
+        if (lastId !== null) {
+          tasksQuery = tasksQuery.gt("id", lastId);
+        }
+
+        const { data, error } = await tasksQuery;
+
+        if (disposed) return;
+
+        if (error) {
+          await logAppError(
+            "tasks_resume_refresh_error",
+            error.message,
+            {
+              code: error.code,
+              details: error.details,
+              hint: error.hint,
+            },
+          );
+
+          return;
+        }
+
+        const page = (data || []) as Task[];
+
+        if (page.length === 0) break;
+
+        allTasks.push(...page);
+
+        lastId = page[page.length - 1].id;
       }
 
-      const isHotelScopedUser =
-        profile.role === "pracownik" ||
-        profile.role === "kierownik_hotelu";
-
-      if (
-        isHotelScopedUser &&
-        profile.hotel_id
-      ) {
-        tasksQuery = tasksQuery.eq(
-          "hotel_id",
-          profile.hotel_id,
-        );
+      if (!disposed && !refreshQueued) {
+        setTasks(allTasks);
       }
+    } finally {
+      refreshInFlight = false;
 
-      const { data, error } =
-        await tasksQuery;
+      if (refreshQueued && !disposed) {
+        refreshQueued = false;
+        void refreshTasksFromServer();
+      }
+    }
+  };
 
-      if (error) {
-        await logAppError(
-          "tasks_resume_refresh_error",
-          error.message,
-          {
-            code: error.code,
-            details: error.details,
-            hint: error.hint,
-          },
-        );
+  const taskRealtimeConfig =
+    isHotelScopedUser && !isLaundryWorker
+      ? {
+          event: "*" as const,
+          schema: "public" as const,
+          table: "tasks",
+          filter: `hotel_id=eq.${currentProfile.hotel_id}`,
+        }
+      : {
+          event: "*" as const,
+          schema: "public" as const,
+          table: "tasks",
+        };
+
+  const channel = supabase
+    .channel("tasks-live")
+    .on(
+      "postgres_changes",
+      taskRealtimeConfig,
+      (payload) => {
+        if (disposed) return;
+
+        if (refreshInFlight) {
+          refreshQueued = true;
+        }
+
+        if (payload.eventType === "DELETE") {
+          const oldRow = payload.old as Task;
+
+          setTasks((prev) =>
+            prev.filter(
+              (task) => task.id !== oldRow.id,
+            ),
+          );
+
+          return;
+        }
+
+        const newRow = payload.new as Task;
+
+        if (!matchesLocalScope(newRow)) {
+          setTasks((prev) =>
+            prev.filter(
+              (task) => task.id !== newRow.id,
+            ),
+          );
+
+          return;
+        }
+
+        if (
+          payload.eventType === "INSERT" &&
+          newRow.assigneeId === currentProfile.id
+        ) {
+          playSound();
+          vibrate();
+        }
+
+        setTasks((prev) => {
+          const exists = prev.some(
+            (task) => task.id === newRow.id,
+          );
+
+          if (!exists) {
+            return [...prev, newRow];
+          }
+
+          return prev.map((task) =>
+            task.id === newRow.id ? newRow : task,
+          );
+        });
+      },
+    )
+    .subscribe((status) => {
+      if (disposed) return;
+
+      if (status === "SUBSCRIBED") {
+        console.log("Task Realtime: połączono");
+
+        void refreshTasksFromServer();
 
         return;
       }
 
-      setTasks((data || []) as Task[]);
-    } finally {
-      refreshInFlight = false;
-    }
-  };
+      if (
+        status === "CHANNEL_ERROR" ||
+        status === "TIMED_OUT" ||
+        status === "CLOSED"
+      ) {
+        console.warn(
+          "Task Realtime: problem z połączeniem:",
+          status,
+        );
+      }
+    });
 
   const handleVisibilityChange = () => {
-    if (
-      document.visibilityState === "visible"
-    ) {
+    if (document.visibilityState === "visible") {
       void refreshTasksFromServer();
     }
   };
@@ -1320,7 +1540,21 @@ useEffect(() => {
     handleOnline,
   );
 
+  const refreshInterval = window.setInterval(() => {
+    if (document.visibilityState === "visible") {
+      void refreshTasksFromServer();
+    }
+  }, 60000);
+
+  void refreshTasksFromServer();
+
   return () => {
+    disposed = true;
+
+    window.clearInterval(refreshInterval);
+
+    void supabase.removeChannel(channel);
+
     document.removeEventListener(
       "visibilitychange",
       handleVisibilityChange,
@@ -1336,7 +1570,7 @@ useEffect(() => {
       handleOnline,
     );
   };
-}, [profile]);
+}, [profile, loading]);
 
   const parseRoomNumbers = (input: string) => {
   return Array.from(
@@ -1493,127 +1727,6 @@ const getTaskBatchStats = (batchId: number) => {
     subscription.unsubscribe();
   };
 }, []);
-
-  useEffect(() => {
-    if (!profile) return;
-
-    const isHotelScopedRealtimeUser =
-  profile.role === "pracownik" ||
-  profile.role === "kierownik_hotelu";
-
-const taskRealtimeConfig = isHotelScopedRealtimeUser
-  ? {
-      event: "*" as const,
-      schema: "public" as const,
-      table: "tasks",
-      filter: `hotel_id=eq.${profile.hotel_id}`,
-    }
-  : {
-      event: "*" as const,
-      schema: "public" as const,
-      table: "tasks",
-    };
-
-    const channel = supabase
-      .channel("tasks-live")
-      .on(
-  "postgres_changes",
-  taskRealtimeConfig,
-       (payload) => {
-  const newRow = payload.new as Task;
-  const oldRow = payload.old as Task;
-
-  if (payload.eventType === "INSERT") {
-    if (newRow.assigneeId === profile.id) {
-      playSound();
-      vibrate();
-    }
-
-    pendingTaskInsertsRef.current.push(newRow);
-
-    if (taskInsertFlushTimerRef.current) {
-      clearTimeout(taskInsertFlushTimerRef.current);
-    }
-
-    taskInsertFlushTimerRef.current = setTimeout(() => {
-      const pendingTasks = pendingTaskInsertsRef.current;
-
-      pendingTaskInsertsRef.current = [];
-      taskInsertFlushTimerRef.current = null;
-
-      setTasks((prev) => {
-        const existingIds = new Set(
-          prev.map((task) => task.id),
-        );
-
-        const newTasks = pendingTasks.filter(
-          (task) => !existingIds.has(task.id),
-        );
-
-        if (newTasks.length === 0) {
-          return prev;
-        }
-
-        return [...prev, ...newTasks];
-      });
-    }, 200);
-
-    return;
-  }
-
-  if (payload.eventType === "UPDATE") {
-    const pendingIndex =
-      pendingTaskInsertsRef.current.findIndex(
-        (task) => task.id === newRow.id,
-      );
-
-    if (pendingIndex !== -1) {
-      pendingTaskInsertsRef.current[pendingIndex] = newRow;
-    }
-
-    setTasks((prev) =>
-      prev.map((task) =>
-        task.id === newRow.id ? newRow : task,
-      ),
-    );
-
-    return;
-  }
-
-  if (payload.eventType === "DELETE") {
-    pendingTaskInsertsRef.current =
-      pendingTaskInsertsRef.current.filter(
-        (task) => task.id !== oldRow.id,
-      );
-
-    setTasks((prev) =>
-      prev.filter((task) => task.id !== oldRow.id),
-    );
-  }
-},
-      )
-      .subscribe((status) => {
-  if (status === "SUBSCRIBED") {
-    console.log("Task Realtime: połączono");
-    return;
-  }
-
-  if (
-    status === "CHANNEL_ERROR" ||
-    status === "TIMED_OUT" ||
-    status === "CLOSED"
-  ) {
-    console.warn(
-      "Task Realtime: problem z połączeniem:",
-      status,
-    );
-  }
-});
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [profile]);
 
   useEffect(() => {
   if (!profile) return;
@@ -2782,20 +2895,127 @@ const confirmDirectTask = async (id: number) => {
   }
 };
 
-  const markDone = async (id: number) => {
+  const canMarkTaskDone = (task: Task): boolean => {
+  if (!profile || !profile.is_active) return false;
+
+  if (
+    task.done ||
+    task.cancelled_at ||
+    task.history_archived_at ||
+    task.authorId === profile.id ||
+    task.archivedBy?.includes(profile.id)
+  ) {
+    return false;
+  }
+
+  if (
+    profile.role === "admin" ||
+    profile.role === "administrator"
+  ) {
+    return profile.status === "na stanowisku";
+  }
+
+  if (
+    task.assigneeId !== null &&
+    task.assigneeId !== profile.id
+  ) {
+    return false;
+  }
+
+  if (task.hotel_id === null) return false;
+
+  if (profile.role === "kierownik") {
+    return (
+      task.departmentId === profile.department_id ||
+      (
+        profile.department_id === 1 &&
+        task.departmentId === 4 &&
+        [2, 3, 4].includes(task.hotel_id)
+      ) ||
+      (
+        profile.department_id === 3 &&
+        task.departmentId === 2
+      )
+    );
+  }
+
+  if (profile.status !== "na stanowisku") {
+    return false;
+  }
+
+  if (task.departmentId !== profile.department_id) {
+    return false;
+  }
+
+  if (profile.department_id === 4) {
+    return (
+      profile.hotel_id === 4 &&
+      [2, 3, 4].includes(task.hotel_id)
+    );
+  }
+
+  if (task.hotel_id !== profile.hotel_id) {
+    return false;
+  }
+
+  if (
+    profile.role === "pracownik" &&
+    profile.department_id === 1
+  ) {
+    const generalAreaId =
+      getGeneralAreaId(profile.hotel_id);
+
+    const taskAreaIds = task.area_ids?.length
+      ? task.area_ids
+      : task.area_id !== null
+        ? [task.area_id]
+        : [];
+
+    const selectedAreaIds =
+      profile.current_area_ids?.length
+        ? profile.current_area_ids
+        : profile.current_area_id !== null
+          ? [profile.current_area_id]
+          : [];
+
+    return taskAreaIds.some(
+      (areaId) =>
+        areaId === generalAreaId ||
+        selectedAreaIds.includes(areaId),
+    );
+  }
+
+  return (
+    profile.role === "pracownik" ||
+    profile.role === "kierownik_hotelu"
+  );
+};
+
+const markDone = async (id: number) => {
   if (!profile) return;
 
-  const startedAt = performance.now();
-  const completedAt = new Date().toISOString();
+  const task = tasks.find((item) => item.id === id);
 
-  const { error } = await supabase
+  if (!task || !canMarkTaskDone(task)) {
+    alert("Nie możesz oznaczyć tego zadania jako wykonane.");
+    return;
+  }
+
+  const startedAt = performance.now();
+
+  const { data, error } = await supabase
     .from("tasks")
     .update({
       done: true,
       completedBy: profile.id,
-      completedAt,
+      completedAt: new Date().toISOString(),
     })
-    .eq("id", id);
+    .eq("id", id)
+    .eq("done", false)
+    .is("cancelled_at", null)
+    .is("history_archived_at", null)
+    .select("*")
+    .maybeSingle();
 
   const durationMs = performance.now() - startedAt;
 
@@ -2824,6 +3044,47 @@ const confirmDirectTask = async (id: number) => {
     alert("Nie udało się oznaczyć zadania jako wykonane.");
     return;
   }
+
+  if (!data) {
+    const {
+      data: currentTask,
+      error: refreshError,
+    } = await supabase
+      .from("tasks")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!refreshError) {
+      if (currentTask) {
+        setTasks((prev) =>
+          prev.map((item) =>
+            item.id === id
+              ? (currentTask as Task)
+              : item,
+          ),
+        );
+      } else {
+        setTasks((prev) =>
+          prev.filter((item) => item.id !== id),
+        );
+      }
+    }
+
+    alert(
+      currentTask?.done
+        ? "Zadanie zostało już wykonane."
+        : "Zadanie nie jest już dostępne do wykonania.",
+    );
+
+    return;
+  }
+
+  setTasks((prev) =>
+    prev.map((item) =>
+      item.id === id ? (data as Task) : item,
+    ),
+  );
 
   void logPerformance(
     "task_done_ms",
@@ -3714,117 +3975,133 @@ alert("Powiadomienia aktywne 🔔");
   }
 };
 
-  const received = useMemo(() => tasks.filter((t) => {
-    if (!profile) return false;
-    if (t.history_archived_at) return false;
+ const received = useMemo(() => tasks.filter((t) => {
+  if (!profile) return false;
+  if (t.history_archived_at) return false;
+  if (t.cancelled_at) return false;
 
-    if (
-      profile.role === "kierownik" &&
-      profile.department_id === 2 &&
-      (t.hotel_id === null ||
-        ![1, 2, 3, 4].includes(t.hotel_id))
-    ) {
-      return false;
-    }
-    if (t.cancelled_at) return false;
+  if (
+    profile.role === "kierownik" &&
+    profile.department_id === 2 &&
+    (
+      t.hotel_id === null ||
+      ![1, 2, 3, 4].includes(t.hotel_id)
+    )
+  ) {
+    return false;
+  }
 
-    const notArchived = !t.archivedBy?.includes(profile.id);
-    const notAuthor = t.authorId !== profile.id;
+  const notArchived =
+    !t.archivedBy?.includes(profile.id);
 
-    if (isAdmin) {
-      return (
-        notAuthor &&
-        notArchived &&
-        profile.status === "na stanowisku" &&
-        !t.done &&
-        (filterHotel === 0 || t.hotel_id === filterHotel)
+  const notAuthor =
+    t.authorId !== profile.id;
+
+  if (isAdmin) {
+    return (
+      notAuthor &&
+      notArchived &&
+      profile.status === "na stanowisku" &&
+      !t.done &&
+      (filterHotel === 0 || t.hotel_id === filterHotel)
+    );
+  }
+
+  // Managerowie dzialow
+
+  if (isManager) {
+    const managerDepartmentMatches =
+      t.departmentId === profile.department_id ||
+
+      (
+        profile.department_id === 1 &&
+        t.departmentId === 4 &&
+        t.hotel_id !== null &&
+        [2, 3, 4].includes(t.hotel_id)
+      ) ||
+
+      (
+        profile.department_id === 3 &&
+        t.departmentId === 2
       );
-    }
 
-if (isManager) {
-  const managerDepartmentMatches =
-    profile.department_id === 1
-      ? (
-          t.departmentId === 1 ||
-          (
-            t.departmentId === 4 &&
-            t.hotel_id !== null &&
-            [2, 3, 4].includes(t.hotel_id)
-          )
-        )
-      : t.departmentId === profile.department_id;
+    return (
+      managerDepartmentMatches &&
+      (filterHotel === 0 || t.hotel_id === filterHotel) &&
+      notAuthor &&
+      notArchived &&
+      !t.done
+    );
+  }
 
-  return (
-    managerDepartmentMatches &&
-    (filterHotel === 0 || t.hotel_id === filterHotel) &&
-    notAuthor &&
-    notArchived &&
-    !t.done
-  );
-}
+  // Kierowniczki widza wszystkie pietra
+  // swojego hotelu
 
-    if (isHotelManager) {
-  const isDirectTask = t.assigneeId === profile.id;
-  const isTeamTask = t.assigneeId === null;
+  if (isHotelManager) {
+    return (
+      t.hotel_id === profile.hotel_id &&
+      t.departmentId === profile.department_id &&
+      (
+        t.assigneeId === null ||
+        t.assigneeId === profile.id
+      ) &&
+      profile.status === "na stanowisku" &&
+      notAuthor &&
+      notArchived
+    );
+  }
 
-  const generalAreaId = getGeneralAreaId(profile.hotel_id);
+  // Zwykli pracownicy
+
+  const generalAreaId =
+    getGeneralAreaId(profile.hotel_id);
 
   const taskAreaIds =
-    t.area_ids && t.area_ids.length > 0
+    t.area_ids?.length
       ? t.area_ids
       : t.area_id !== null
         ? [t.area_id]
         : [];
 
+  const selectedAreaIds =
+    profile.current_area_ids?.length
+      ? profile.current_area_ids
+      : profile.current_area_id !== null
+        ? [profile.current_area_id]
+        : [];
+
   const areaMatches =
-    (generalAreaId !== null && taskAreaIds.includes(generalAreaId)) ||
+    profile.department_id !== 1 ||
     taskAreaIds.some(
-      (areaId) => profile.current_area_ids?.includes(areaId) ?? false,
+      (areaId) =>
+        areaId === generalAreaId ||
+        selectedAreaIds.includes(areaId),
     );
 
+  const addressedToMe =
+    t.assigneeId === null ||
+    t.assigneeId === profile.id;
+
+  const hotelMatches =
+    profile.department_id === 4
+      ? (
+          profile.hotel_id === 4 &&
+          t.hotel_id !== null &&
+          [2, 3, 4].includes(t.hotel_id)
+        )
+      : t.hotel_id === profile.hotel_id;
+
   return (
-    t.hotel_id === profile.hotel_id &&
+    hotelMatches &&
     t.departmentId === profile.department_id &&
-    (isDirectTask || (isTeamTask && areaMatches)) &&
-    profile.status === "na stanowisku" &&
+    addressedToMe &&
+    areaMatches &&
     notAuthor &&
+    profile.status === "na stanowisku" &&
     notArchived
   );
-}
 
-   const generalAreaId = getGeneralAreaId(profile.hotel_id);
-
-const taskAreaIds =
-  t.area_ids && t.area_ids.length > 0
-    ? t.area_ids
-    : t.area_id !== null
-      ? [t.area_id]
-      : [];
-
-const areaMatches =
-  profile.department_id !== 1 ||
-  (generalAreaId !== null && taskAreaIds.includes(generalAreaId)) ||
-  taskAreaIds.some(
-    (areaId) => profile.current_area_ids?.includes(areaId) ?? false,
-  );
-
-    const addressedToMe = t.assigneeId === null || t.assigneeId === profile.id;
-
-   const hotelMatches =
-  profile.department_id === 4
-    ? t.hotel_id !== null && [2, 3, 4].includes(t.hotel_id)
-    : t.hotel_id === profile.hotel_id;
-
-return (
-  hotelMatches &&
-  t.departmentId === profile.department_id &&
-  addressedToMe &&
-  areaMatches &&
-  notAuthor &&
-  profile.status === "na stanowisku" &&
-  notArchived
-); 
-  }), [
+}), [
   tasks,
   profile,
   isAdmin,
@@ -4018,74 +4295,98 @@ const archivedTaskBatches = useMemo(() => {
 }, [allSentTaskBatches, taskBatchStatsById]);
 
   const archivedReceived = useMemo(() => tasks.filter((t) => {
-    if (!profile) return false;
-    if (t.history_archived_at) return false;
+  if (!profile) return false;
+  if (t.history_archived_at) return false;
+  if (t.cancelled_at) return false;
+  if (!t.done) return false;
 
-    if (
-      profile.role === "kierownik" &&
-      profile.department_id === 2 &&
-      (t.hotel_id === null ||
-        ![1, 2, 3, 4].includes(t.hotel_id))
-    ) {
-      return false;
-    }
+  if (
+    profile.role === "kierownik" &&
+    profile.department_id === 2 &&
+    (
+      t.hotel_id === null ||
+      ![1, 2, 3, 4].includes(t.hotel_id)
+    )
+  ) {
+    return false;
+  }
 
-   if (isAdmin) {
-  return (
-    t.done &&
-    (t.archivedBy?.length ?? 0) > 0
-  );
-}
+  if (isAdmin) {
+    return (t.archivedBy?.length ?? 0) > 0;
+  }
+
+  // Managerowie dzialow
+
   if (isManager) {
-  const managerDepartmentMatches =
-    profile.department_id === 1
-      ? (
-          t.departmentId === 1 ||
-          (
-            t.departmentId === 4 &&
-            t.hotel_id !== null &&
-            [2, 3, 4].includes(t.hotel_id)
-          )
-        )
-      : profile.department_id === 3
-        ? (
-            t.departmentId === 3 ||
-            t.departmentId === 2
-          )
-        : t.departmentId === profile.department_id;
+    const managerDepartmentMatches =
+      t.departmentId === profile.department_id ||
 
-  return (
-    managerDepartmentMatches &&
-    (filterHotel === 0 || t.hotel_id === filterHotel) &&
-    t.done
-  );
-}
+      (
+        profile.department_id === 1 &&
+        t.departmentId === 4 &&
+        t.hotel_id !== null &&
+        [2, 3, 4].includes(t.hotel_id)
+      ) ||
 
-    if (isHotelManager) {
-  const wasDirectlyAssignedToMe = t.assigneeId === profile.id;
-  const wasCompletedByMe = t.completedBy === profile.id;
+      (
+        profile.department_id === 3 &&
+        t.departmentId === 2
+      );
 
-  return (
-    t.hotel_id === profile.hotel_id &&
-    t.departmentId === profile.department_id &&
-    t.done &&
-    t.archivedBy?.includes(profile.id) &&
-    (wasDirectlyAssignedToMe || wasCompletedByMe)
-  );
-}
-    const addressedToMe = t.assigneeId === null || t.assigneeId === profile.id;
+    return (
+      managerDepartmentMatches &&
+      (filterHotel === 0 || t.hotel_id === filterHotel)
+    );
+  }
 
+  // Kierowniczki pokojowych
+
+  if (isHotelManager) {
     return (
       t.hotel_id === profile.hotel_id &&
       t.departmentId === profile.department_id &&
-      addressedToMe &&
-      t.archivedBy?.includes(profile.id)
+      t.authorId !== profile.id &&
+      (
+        t.assigneeId === null ||
+        t.assigneeId === profile.id
+      ) &&
+      (t.archivedBy?.length ?? 0) > 0
     );
-  }).sort((a, b) => {
-  const dateA = new Date(a.completedAt || a.createdAt).getTime();
-  const dateB = new Date(b.completedAt || b.createdAt).getTime();
+  }
+
+  // Zwykli pracownicy
+
+  const addressedToMe =
+    t.assigneeId === null ||
+    t.assigneeId === profile.id;
+
+  const hotelMatches =
+    profile.department_id === 4
+      ? (
+          profile.hotel_id === 4 &&
+          t.hotel_id !== null &&
+          [2, 3, 4].includes(t.hotel_id)
+        )
+      : t.hotel_id === profile.hotel_id;
+
+  return (
+    hotelMatches &&
+    t.departmentId === profile.department_id &&
+    addressedToMe &&
+    t.archivedBy?.includes(profile.id)
+  );
+
+}).sort((a, b) => {
+  const dateA = new Date(
+    a.completedAt || a.createdAt
+  ).getTime();
+
+  const dateB = new Date(
+    b.completedAt || b.createdAt
+  ).getTime();
 
   return dateB - dateA;
+
 }), [
   tasks,
   profile,
@@ -4094,7 +4395,6 @@ const archivedTaskBatches = useMemo(() => {
   isHotelManager,
   filterHotel,
 ]);
-
   const archivedSent = useMemo(() => tasks.filter((t) => {
     if (!profile) return false;
     if (t.history_archived_at) return false;
@@ -5037,13 +5337,15 @@ const commentImageUrls = commentImages.map(
 
             {mode === "received" && (
               <div className="shrink-0">
-                {!t.done ? (
-                  <button
-                    onClick={() => markDone(t.id)}
-                    className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-900 shadow-sm"
-                  >
-                    Zrobione
-                  </button>
+                                {!t.done ? (
+                  canMarkTaskDone(t) && (
+                    <button
+                      onClick={() => markDone(t.id)}
+                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-900 shadow-sm"
+                    >
+                      Zrobione
+                    </button>
+                  )
                 ) : (
                   <button
                     onClick={() => archiveTask(t.id)}
