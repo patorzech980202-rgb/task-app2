@@ -3129,6 +3129,15 @@ const archiveDirectTask = async (id: number) => {
 
   if (!task || !profile) return;
 
+  if (
+    !task.done ||
+    task.cancelled_at ||
+    task.history_archived_at
+  ) {
+    alert("To zadanie nie może zostać zarchiwizowane.");
+    return;
+  }
+
   const updatedArchivedBy = [
     ...new Set([...(task.archivedBy || []), profile.id]),
   ];
@@ -3137,22 +3146,29 @@ const archiveDirectTask = async (id: number) => {
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("tasks")
         .update({
           archivedBy: updatedArchivedBy,
         })
-        .eq("id", id);
+        .eq("id", id)
+        .eq("done", true)
+        .is("cancelled_at", null)
+        .is("history_archived_at", null)
+        .select("*")
+        .maybeSingle();
 
       if (!error) {
+        if (!data || !data.archivedBy?.includes(profile.id)) {
+          alert(
+            "Zadanie nie jest już dostępne do archiwizacji.",
+          );
+          return;
+        }
+
         setTasks((prev) =>
           prev.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  archivedBy: updatedArchivedBy,
-                }
-              : item,
+            item.id === id ? (data as Task) : item,
           ),
         );
 
@@ -3209,7 +3225,7 @@ const archiveDirectTask = async (id: number) => {
   );
 
   alert(
-    "Nie udało się zarchiwizować zadania. Sprawdź połączenie z internetem i spróbuj ponownie.",
+    "Nie udało się zarchiwizować zadania. Odśwież aplikację i spróbuj ponownie.",
   );
 };
 
@@ -4028,18 +4044,22 @@ alert("Powiadomienia aktywne 🔔");
   // swojego hotelu
 
   if (isHotelManager) {
-    return (
-      t.hotel_id === profile.hotel_id &&
-      t.departmentId === profile.department_id &&
-      (
-        t.assigneeId === null ||
-        t.assigneeId === profile.id
-      ) &&
-      profile.status === "na stanowisku" &&
-      notAuthor &&
-      notArchived
-    );
-  }
+  const archivedByAnyone =
+    t.done && (t.archivedBy?.length ?? 0) > 0;
+
+  return (
+    t.hotel_id === profile.hotel_id &&
+    t.departmentId === profile.department_id &&
+    (
+      t.assigneeId === null ||
+      t.assigneeId === profile.id
+    ) &&
+    profile.status === "na stanowisku" &&
+    notAuthor &&
+    notArchived &&
+    !archivedByAnyone
+  );
+}
 
   // Zwykli pracownicy
 
@@ -4147,7 +4167,7 @@ alert("Powiadomienia aktywne 🔔");
     ) &&
     (filterHotel === 0 || t.hotel_id === filterHotel) &&
     notArchived &&
-    (profile.department_id !== 3 || !t.done)
+    !t.done
   );
 }
 
