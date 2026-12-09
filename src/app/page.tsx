@@ -3552,88 +3552,142 @@ const editTask = async (id: number) => {
     status: newStatus,
   });
 };
-  const enablePush = async () => {
-    try {
-      if (!("serviceWorker" in navigator)) {
-        alert("Ta przeglądarka nie obsługuje Service Workera");
+const webPushRegistrationInFlight = useRef(false);
+
+const enablePush = async () => {
+
+  if (webPushRegistrationInFlight.current) return;
+
+  webPushRegistrationInFlight.current = true;
+
+  try {
+    if (!("serviceWorker" in navigator)) {
+      alert("Ta przeglądarka nie obsługuje Service Workera");
+      return;
+    }
+
+    if (!("PushManager" in window)) {
+      alert("Ta przeglądarka nie obsługuje powiadomień push");
+      return;
+    }
+
+    const permission = await Notification.requestPermission();
+
+    if (permission !== "granted") {
+      alert("Brak zgody na powiadomienia");
+      return;
+    }
+
+    const {
+      data: { session },
+      error: sessionError,
+    } = await supabase.auth.getSession();
+
+    if (sessionError || !session?.user) {
+      alert("Sesja wygasła. Zaloguj się ponownie.");
+      return;
+    }
+
+    const userId = session.user.id;
+
+    const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+
+    if (!publicKey) {
+      alert("Brak NEXT_PUBLIC_VAPID_PUBLIC_KEY");
+      return;
+    }
+
+    await navigator.serviceWorker.register("/sw.js");
+
+    const registration = await navigator.serviceWorker.ready;
+
+    const oldSubscription =
+      await registration.pushManager.getSubscription();
+
+    if (oldSubscription) {
+      const { data: existing, error: lookupError } = await supabase
+        .from("push_subscriptions")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("subscription->>endpoint", oldSubscription.endpoint)
+        .limit(1)
+        .maybeSingle();
+
+      if (lookupError) throw lookupError;
+
+      if (existing) {
+        alert("Powiadomienia są już aktywne 🔔");
         return;
       }
 
-      if (!("PushManager" in window)) {
-        alert("Ta przeglądarka nie obsługuje powiadomień push");
-        return;
+      // Nie wykorzystujemy subskrypcji,
+      // która nie jest przypisana do aktualnego konta.
+      await oldSubscription.unsubscribe();
+
+      const remaining =
+        await registration.pushManager.getSubscription();
+
+      if (remaining) {
+        throw new Error(
+          "Nie udało się usunąć poprzedniej subskrypcji."
+        );
       }
+    }
 
-      const permission = await Notification.requestPermission();
-
-      if (permission !== "granted") {
-        alert("Brak zgody na powiadomienia");
-        return;
-      }
-
-      const registration = await navigator.serviceWorker.register("/sw.js");
-      await navigator.serviceWorker.ready;
-
-      const oldSubscription = await registration.pushManager.getSubscription();
-
-      if (oldSubscription) {
-        await oldSubscription.unsubscribe();
-      }
-
-      const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-
-      console.log("FRONT vapid public length:", publicKey?.length);
-      console.log("FRONT vapid public first chars:", publicKey?.slice(0, 12));
-
-      if (!publicKey) {
-        alert("Brak NEXT_PUBLIC_VAPID_PUBLIC_KEY");
-        return;
-      }
-
-      let subscription;
-
-      try {
-        subscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(publicKey),
-        });
-
-        alert("Subskrypcja utworzona");
-      } catch (err) {
-        alert("Błąd subscribe: " + String(err));
-        console.error(err);
-        return;
-      }
-
-      console.log("subscription:", subscription);
-
-                const {
-            data: { session },
-          } = await supabase.auth.getSession();
-
-          if (!session?.user) {
-            setProfile(null);
-            alert("Sesja wygasła. Zaloguj się ponownie.");
-            return;
-          }
-
-      const { error } = await supabase.from("push_subscriptions").insert({
-        user_id: session.user.id,
-        subscription: JSON.parse(JSON.stringify(subscription)),
+    const subscription =
+      await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey:
+          urlBase64ToUint8Array(publicKey),
       });
 
-      if (error) {
-        console.error("push subscription insert error:", error);
-        alert("Nie udało się zapisać subskrypcji: " + error.message);
-        return;
-      }
+    const {
+      data: { session: currentSession },
+    } = await supabase.auth.getSession();
 
-      alert("Powiadomienia aktywne 🔔");
-    } catch (err) {
-      console.error("enablePush error:", err);
-      alert("Błąd Push ON: " + String(err));
+    if (currentSession?.user.id !== userId) {
+      alert("Konto zostało zmienione. Spróbuj ponownie.");
+      return;
     }
-  };
+
+    const { error } = await supabase
+      .from("push_subscriptions")
+      .insert({
+        user_id: userId,
+        subscription: subscription.toJSON(),
+      });
+
+   if (error) {
+  if (error.code === "23505") {
+    const { data: existing, error: lookupError } =
+      await supabase
+        .from("push_subscriptions")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("subscription->>endpoint", subscription.endpoint)
+        .limit(1)
+        .maybeSingle();
+
+    if (lookupError) throw lookupError;
+
+    if (existing) {
+      alert("Powiadomienia są już aktywne 🔔");
+      return;
+    }
+  }
+
+  throw error;
+}
+
+alert("Powiadomienia aktywne 🔔");
+
+  } catch (err) {
+    console.error("enablePush error:", err);
+    alert("Nie udało się aktywować powiadomień.");
+  } finally {
+    webPushRegistrationInFlight.current = false;
+  }
+};
 
   const received = useMemo(() => tasks.filter((t) => {
     if (!profile) return false;
