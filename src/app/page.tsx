@@ -2915,11 +2915,22 @@ const confirmDirectTask = async (id: number) => {
     return profile.status === "na stanowisku";
   }
 
-  if (
+    if (
     task.assigneeId !== null &&
     task.assigneeId !== profile.id
   ) {
-    return false;
+    const assignedProfile =
+      profilesById.get(task.assigneeId);
+
+    const isSharedManagerTask =
+      profile.role === "kierownik" &&
+      profile.department_id === task.departmentId &&
+      assignedProfile?.role === "kierownik" &&
+      assignedProfile.department_id === profile.department_id;
+
+    if (!isSharedManagerTask) {
+      return false;
+    }
   }
 
   if (task.hotel_id === null) return false;
