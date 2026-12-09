@@ -2351,9 +2351,12 @@ if (
   if (!basicMatch) return false;
 
   // Dla innych działów wystarczy hotel + status
-  if (!isHousekeepingTeamTarget) {
-    return true;
-  }
+  if (
+  !isHousekeepingTeamTarget ||
+  p.role === "kierownik_hotelu"
+) {
+  return true;
+}
 
   // Zadanie "Ogólne" dostają wszystkie pokojowe
   // będące aktualnie na stanowisku w tym hotelu.
@@ -2366,8 +2369,15 @@ if (
 
   // Zadanie na konkretne piętro dostają tylko osoby,
   // które mają obecnie zaznaczone to piętro.
- return housekeepingTargetAreaIds.some(
-  (areaId) => p.current_area_ids?.includes(areaId) ?? false,
+const recipientAreaIds =
+  p.current_area_ids?.length
+    ? p.current_area_ids
+    : p.current_area_id !== null
+      ? [p.current_area_id]
+      : [];
+
+return housekeepingTargetAreaIds.some(
+  (areaId) => recipientAreaIds.includes(areaId),
 );
 });
 
@@ -2773,37 +2783,6 @@ const sendPushWithRetry = async (
 const pushPromise = Promise.all(
  pushTargets.map(async (target) => {
     try {
-      const targetAreaIds =
-        target.current_area_ids?.length
-          ? target.current_area_ids
-          : target.current_area_id !== null
-            ? [target.current_area_id]
-            : [];
-
-      const isDepartmentManager =
-  target.role === "kierownik";
-
-const targetRoomTasks = isBulkRoomTask
-  ? isDepartmentManager
-    ? rows
-    : rows.filter(
-        (row) =>
-          row.area_id !== null &&
-          targetAreaIds.includes(row.area_id),
-      )
-  : [];
-
-// Zwykły pracownik dostaje push tylko o paczce
-// zawierającej pokoje z jego piętra.
-// Manager dostaje informację o całej paczce.
-if (
-  isBulkRoomTask &&
-  !isDepartmentManager &&
-  targetRoomTasks.length === 0
-) {
-  return null;
-}
-
      const response = await sendPushWithRetry(
   target.id,
 );
