@@ -10,6 +10,7 @@ type Status = "na stanowisku" | "poza stanowiskiem"
 
 type Profile = {
   id: string
+  is_active: boolean;
   name: string
   department_id: number
   hotel_id: number

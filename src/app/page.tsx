@@ -111,6 +111,7 @@ type Status = "na stanowisku" | "poza stanowiskiem";
 
 type Profile = {
   id: string;
+  is_active: boolean;
   name: string;
   surname?: string;
   department_id: number;
@@ -1058,13 +1059,35 @@ const logPerformance = async (
         return;
       }
 
-const { data: prof } = await supabase
+const { data: prof, error: profileError } = await supabase
   .from("profiles")
   .select("*")
   .eq("id", auth.user.id)
-  .single();
+  .maybeSingle();
 
-setProfile(prof || null);
+if (profileError) {
+  console.error("Błąd pobierania profilu:", profileError);
+  alert("Nie udało się pobrać profilu użytkownika.");
+  setLoading(false);
+  return;
+}
+
+if (!prof || prof.is_active !== true) {
+  const { error: logoutError } =
+    await supabase.auth.signOut({ scope: "local" });
+
+  if (logoutError) {
+    console.error("Błąd zakończenia sesji:", logoutError);
+  }
+
+  setProfile(null);
+  setLoading(false);
+
+  alert("Konto jest nieaktywne lub niedostępne.");
+  return;
+}
+
+setProfile(prof);
 
 let tasksQuery = supabase
   .from("tasks")
@@ -1825,6 +1848,7 @@ const availableWorkers = canCreateDirectTasks
   ? profiles
       .filter(
         (p) =>
+          p.is_active === true &&
           p.id !== profile?.id &&
           (isManager
             ? allowedWorkerDepartments.includes(p.department_id) &&
@@ -2141,7 +2165,8 @@ if (
     const { data: candidates, error: candidatesError } = await supabase
       .from("profiles")
       .select("*")
-      .eq("department_id", targetDepartment);
+      .eq("department_id", targetDepartment)
+      .eq("is_active", true);
 
     if (candidatesError) {
       alert("Błąd pobierania pracowników: " + candidatesError.message);
@@ -2202,6 +2227,7 @@ if (
 // albo zostało wysłane przez ich dział.
 const managerPushTargets = profiles.filter(
   (p: Profile) =>
+    p.is_active === true &&
     p.role === "kierownik" &&
     (
       p.department_id !== 2 ||
