@@ -4111,7 +4111,7 @@ alert("Powiadomienia aktywne 🔔");
     notArchived
   );
 
-}), [
+}).sort((a, b) => b.id - a.id), [
   tasks,
   profile,
   isAdmin,
@@ -4167,7 +4167,7 @@ alert("Powiadomienia aktywne 🔔");
     ) &&
     (filterHotel === 0 || t.hotel_id === filterHotel) &&
     notArchived &&
-    !t.done
+(profile.department_id !== 3 || !t.done)
   );
 }
 
@@ -4210,7 +4210,7 @@ if (
 }
 
 return t.authorId === profile.id && notArchived;
- }), [
+ }).sort((a, b) => b.id - a.id), [
   tasks,
   profile,
   isAdmin,
@@ -4304,6 +4304,11 @@ const archivedTaskBatches = useMemo(() => {
   });
 }, [allSentTaskBatches, taskBatchStatsById]);
 
+const sentTaskIds = useMemo(
+  () => new Set(sent.map((task) => task.id)),
+  [sent]
+);
+
   const archivedReceived = useMemo(() => tasks.filter((t) => {
   if (!profile) return false;
   if (t.history_archived_at) return false;
@@ -4344,9 +4349,10 @@ const archivedTaskBatches = useMemo(() => {
       );
 
     return (
-      managerDepartmentMatches &&
-      (filterHotel === 0 || t.hotel_id === filterHotel)
-    );
+  managerDepartmentMatches &&
+  (filterHotel === 0 || t.hotel_id === filterHotel) &&
+  !sentTaskIds.has(t.id)
+);
   }
 
   // Kierowniczki pokojowych
@@ -4404,6 +4410,7 @@ const archivedTaskBatches = useMemo(() => {
   isManager,
   isHotelManager,
   filterHotel,
+  sentTaskIds,
 ]);
   const archivedSent = useMemo(() => tasks.filter((t) => {
     if (!profile) return false;
@@ -4444,7 +4451,12 @@ const archivedTaskBatches = useMemo(() => {
  return (
   managerAuthorDepartmentMatches &&
   (filterHotel === 0 || t.hotel_id === filterHotel) &&
-  t.done
+  !t.cancelled_at &&
+  t.done &&
+  (
+    profile.department_id === 3 ||
+    t.archivedBy?.includes(profile.id)
+  )
 );
 }
 
